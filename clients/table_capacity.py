@@ -32,17 +32,22 @@ def expansion_requests(table, rows, conditional_formats, extra=10):
     last = end + extra
     footer = dict(sheetId=sid, startRowIndex=last-1, endRowIndex=last,
                   startColumnIndex=col, endColumnIndex=col+2)
+    old_footer = {**grid, 'startRowIndex':end-1}
     requests = [{'updateTable': {'table': {'tableId': table['tableId'],
-                 'range': {**grid, 'endRowIndex': last}}, 'fields': 'range'}},
+                 'range': {**grid, 'endRowIndex': last}}, 'fields': 'range'}}]
+    if table.get('rowsProperties', {}).get('footerColorStyle') is not None:
+        # Sheets moves native footers, including formulas and formatting, when
+        # the range grows. Rewriting that footer would undo its native behavior.
+        return requests
+    requests.extend([
         {'updateCells': {'range': {**grid, 'startRowIndex': end-1, 'endRowIndex': last-1},
                          'rows': [], 'fields': 'userEnteredValue'}},
         {'updateCells': {'start': {'sheetId':sid,'rowIndex':last-1,'columnIndex':col},
           'rows': [{'values': [{'userEnteredValue':{'stringValue':label}},
                               {'userEnteredValue':{'formulaValue':f'=SUM({amount_col}{start+2}:{amount_col}{last-1})'}}]}],
-          'fields':'userEnteredValue'}}]
+          'fields':'userEnteredValue'}}])
     # Google may extend conditional ranges when expanding a table. Reset the
     # dedicated total-color rule to exactly one row in the same atomic batch.
-    old_footer = {**grid, 'startRowIndex':end-1}
     for index, rule in enumerate(conditional_formats):
         if rule.get('ranges') == [old_footer]:
             requests.append({'updateConditionalFormatRule': {

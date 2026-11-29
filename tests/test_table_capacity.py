@@ -25,4 +25,37 @@ class CapacityTests(unittest.TestCase):
     def test_current_table_structured_total_is_supported(self):
         table={**self.table,'name':'Card_Noviembre',
                'columnProperties':[{'columnIndex':1,'columnName':'Amount'}]}
-        self.assertTrue(expansion_requests(table,[['Total','=SUM(Card_Noviembre[Amount])']],[]))
+        requests=expansion_requests(table,[['Total','=SUM(Card_Noviembre[Amount])']],[])
+        self.assertEqual(requests[2]['updateCells']['rows'][0]['values'][1]['userEnteredValue'],
+                         {'formulaValue':'=SUM(J27:J52)'})
+
+    def test_structured_total_survives_repeated_native_footer_expansion(self):
+        table={**self.table,'name':'Card_Noviembre',
+               'rowsProperties':{'footerColorStyle':{'rgbColor':{'red':1,'green':0.9}}},
+               'columnProperties':[{'columnIndex':1,'columnName':'Amount'}]}
+        for expected_end in (53,63):
+            old_end=table['range']['endRowIndex']
+            for formula in ('=SUM(Card_Noviembre[Amount])',f'=SUM(J27:J{old_end-1})'):
+                with self.subTest(end=expected_end,formula=formula):
+                    requests=expansion_requests(table,[['TOTAL',formula]],[])
+                    # Sheets owns the native footer: never clear, rewrite or move its cells.
+                    self.assertEqual(requests,[{'updateTable':{'table':{
+                        'tableId':table['tableId'],
+                        'range':{**table['range'],'endRowIndex':expected_end}},'fields':'range'}}])
+            update=requests[0]['updateTable']
+            table={**table,'range':update['table']['range']}
+
+    def test_native_footer_still_refuses_occupied_space_and_custom_totals(self):
+        table={**self.table,'rowsProperties':{'footerColorStyle':{'rgbColor':{}}}}
+        for rows in ([['TOTAL','=SUM(J27:J42)'],['Personal note',7]],
+                     [['TOTAL','=SUM(J27:J42)+10']]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                expansion_requests(table,rows,[])
+
+    def test_other_table_or_column_structured_total_is_rejected(self):
+        table={**self.table,'name':'Card_Noviembre',
+               'columnProperties':[{'columnIndex':1,'columnName':'Amount'}]}
+        for formula in ('=SUM(Other[Amount])','=SUM(Card_Noviembre[Other])',
+                        '=SUM(Card_Noviembre[Amount])+10'):
+            with self.subTest(formula=formula), self.assertRaises(ValueError):
+                expansion_requests(table,[['TOTAL',formula]],[])

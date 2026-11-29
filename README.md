@@ -249,6 +249,15 @@ with the latest amount and its previous description, in one atomic update.
 Retries do not append another row. An edited removal marker or a changed date/table
 still requires reconciliation; the log reports the reason without transaction data.
 
+Use a native table footer for card totals, with a structured formula such as
+`=SUM(Card_Noviembre[Dolares])`. Native footers keep their color at the table's
+bottom: the runner only enlarges the table range, letting Sheets move the footer
+and preserve its formula and formatting. Older manual totals still use the
+explicit cell-range SUM expansion path. A manually colored data
+row is not a native footer. In Sheets, use the table menu → Table formatting →
+Show table footer; when converting an older manual total, remove that old subtotal
+from the data rows to avoid counting it twice.
+
 ```yaml
 pipeline:
   start_date: "2026-05-01"   # one-time first-sync filter; ignored after cursor is set
@@ -349,7 +358,7 @@ python scripts/test_offline.py
 
 The runner uses a disposable copy with synthetic configuration, a dummy Gemini
 key, and blocked network connections. It avoids replacing your root config or
-advancing production cursors. The current suite has **104 tests**, covering routing,
+advancing production cursors. The current suite has **107 tests**, covering routing,
 summary behavior, tracked retry recovery, conflicts, ordering, table growth,
 classification, onboarding isolation, and viewer rendering/data reads.
 
@@ -370,7 +379,7 @@ prove real transaction processing.
 - Private GitHub Actions scheduling; the workflow cron is authoritative and uses UTC
 - Private deployment preserves cursors and summary history in encrypted storage; credentials are never cached
 - Opt-in tracked writes preserve identity and manual description edits, handle bank changes, and grow standard SUM-total tables into empty space
-- Read-only Sheets viewer, isolated onboarding helpers, and 104 offline tests
+- Read-only Sheets viewer, isolated onboarding helpers, and 107 offline tests
 
 **Potential future work:**
 - Historical reconciliation and broader tracking migration for existing bank rows
