@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 # backoff that escalates past the 60-second quota window (2+4+8+16+32 = 62s)
 # instead of letting one rate-limited call crash the whole bank's run.
 _RETRYABLE_STATUS = {429, 500, 503}
-_MAX_API_ATTEMPTS = 5
+_MAX_API_ATTEMPTS = 6  # Initial request plus five retries: 62 seconds of waiting.
 _API_BASE_DELAY = 2
 
 # Master switch for the read-amplification + retry optimizations. Defaults on.

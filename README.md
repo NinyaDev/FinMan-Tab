@@ -249,6 +249,41 @@ with the latest amount and its previous description, in one atomic update.
 Retries do not append another row. An edited removal marker or a changed date/table
 still requires reconciliation; the log reports the reason without transaction data.
 
+Manual description edits are expected; a description differing from its stored
+tracking value is not, by itself, an import error. Keep transaction cells and
+their hidden row identities together. Inserting cells with "shift down", sorting
+only a table's cells, or moving values without metadata can leave an ID attached
+to a different transaction. Adding a manual entry in an unused data row avoids
+shifting existing entries; do not replace a footer or a tracked removal marker.
+If rows have already shifted, reconcile identities before relocating metadata.
+Do not restore old descriptions/amounts or guess transaction identity from an
+amount alone. Changing a cursor does not repair row alignment.
+
+#### Partial failures and recovery
+
+Successful writes remain in Sheets when a later request fails. Each tracked bank
+saves its new cursor only after its whole batch completes; an incomplete bank
+keeps its previous cursor. Once the failure is resolved, a retry fetches that
+bank's batch again and recognizes already-written IDs before appending anything.
+Successful banks save progress independently. This protects tracked retries, but
+does not prove every historical transaction was supplied by the bank or that
+manual cell moves preserved identity alignment.
+
+The existing `Pipeline done. wrote: N tx. skipped M across K banks` log is a
+counter summary, not an all-banks success message. `wrote` counts successful
+upserts (including updates/restorations), not only new rows; removals are not
+included. `skipped` counts date/routing exclusions, not failed or unfinished
+entries. `K` is the configured bank count, even in a bank-only run. Check the
+separate bank-error summary and the runner's state-persistence result.
+
+The shared Sheets retry helper makes up to six attempts for HTTP 429, 500, and
+503, waiting 2, 4, 8, 16, and 32 seconds (62 seconds total). Persistent errors
+still stop that bank. Tracked atomic transaction commits are deliberately not
+blindly retried: if a response is lost after a successful commit, the next bank
+run searches the identity before deciding whether to write again. Gemini's
+description fallback is separate: an original bank description can be saved
+successfully even when cleaning fails.
+
 Use a native table footer for card totals, with a structured formula such as
 `=SUM(Card_Noviembre[Dolares])`. Native footers keep their color at the table's
 bottom: the runner only enlarges the table range, letting Sheets move the footer
@@ -358,7 +393,7 @@ python scripts/test_offline.py
 
 The runner uses a disposable copy with synthetic configuration, a dummy Gemini
 key, and blocked network connections. It avoids replacing your root config or
-advancing production cursors. The current suite has **107 tests**, covering routing,
+advancing production cursors. The current suite has **110 tests**, covering routing,
 summary behavior, tracked retry recovery, conflicts, ordering, table growth,
 classification, onboarding isolation, and viewer rendering/data reads.
 
@@ -379,7 +414,7 @@ prove real transaction processing.
 - Private GitHub Actions scheduling; the workflow cron is authoritative and uses UTC
 - Private deployment preserves cursors and summary history in encrypted storage; credentials are never cached
 - Opt-in tracked writes preserve identity and manual description edits, handle bank changes, and grow standard SUM-total tables into empty space
-- Read-only Sheets viewer, isolated onboarding helpers, and 107 offline tests
+- Read-only Sheets viewer, isolated onboarding helpers, and 110 offline tests
 
 **Potential future work:**
 - Historical reconciliation and broader tracking migration for existing bank rows
@@ -389,7 +424,7 @@ prove real transaction processing.
 
 **Limitations to be aware of:**
 - Gemini Free Tier has 30 RPM and 500 RPD limits. Typical daily volume uses far less than that, but a heavy backfill could hit the per-minute cap.
-- The Sheets API has a 60-requests-per-minute-per-user quota. The pipeline keeps reads to ~2 per transaction and retries with backoff on a 429, which comfortably covers personal volumes (<100 tx/day); a very large backfill in one run would still benefit from batching the writes.
+- Sheets can rate-limit bursts across banks sharing the same Google connection. Tracked transactions need additional identity and safety reads; the legacy path's roughly two reads per transaction is not a tracked-path guarantee. Bounded backoff helps temporary throttling but does not guarantee completion under sustained load. More batching or pacing remains future work.
 - The first call to Plaid `/transactions/sync` for a brand-new Item sometimes returns `added=[]` while Plaid does its background pull. Re-run after a minute and it catches up.
 - Cross-year carryover (Diciembre 2026 → Enero 2027) requires manually filling the January carryover row by hand the first time, since each year's transactions live in a separate spreadsheet.
 - Scheduled imports are not instant updates. Posting delays and runner timing affect when a transaction reaches the Sheet.
