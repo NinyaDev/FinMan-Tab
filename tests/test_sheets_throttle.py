@@ -200,6 +200,55 @@ class TestBackoffRetry(_FlagRestoringTestCase):
     """The seatbelt in isolation: a transient 429 retries and recovers when the
     fix is on, and raises immediately when it's off."""
 
+    def test_recovers_after_full_quota_window(self):
+        sheets_writer.SHEETS_OPTIMIZATIONS_ENABLED = True
+        elapsed = 0
+
+        def sleep(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        class Req:
+            def execute(_self):
+                if elapsed < 60:
+                    raise _make_429()
+                return "quota replenished"
+
+        with patch("clients.sheets_writer.time.sleep", side_effect=sleep):
+            self.assertEqual(sheets_writer._execute_with_backoff(Req()), "quota replenished")
+        self.assertGreaterEqual(elapsed, 60)
+        self.assertLess(elapsed, 90)
+
+    def test_persistent_throttling_stops_with_bounded_wait(self):
+        sheets_writer.SHEETS_OPTIMIZATIONS_ENABLED = True
+        calls = 0
+
+        class Req:
+            def execute(_self):
+                nonlocal calls
+                calls += 1
+                raise _make_429()
+
+        with patch("clients.sheets_writer.time.sleep") as sleep:
+            with self.assertRaises(HttpError):
+                sheets_writer._execute_with_backoff(Req())
+        self.assertLessEqual(calls, 6)
+        self.assertEqual(sleep.call_count, calls - 1)
+        self.assertLess(sum(call.args[0] for call in sleep.call_args_list), 90)
+
+    def test_non_retryable_error_is_not_delayed(self):
+        sheets_writer.SHEETS_OPTIMIZATIONS_ENABLED = True
+
+        class Req:
+            def execute(_self):
+                raise HttpError(_FakeResp(403), b'{"error": {"code": 403}}')
+
+        with patch("clients.sheets_writer.time.sleep") as sleep:
+            with self.assertRaises(HttpError) as raised:
+                sheets_writer._execute_with_backoff(Req())
+        self.assertEqual(raised.exception.resp.status, 403)
+        sleep.assert_not_called()
+
     def test_with_fix_retries_then_succeeds(self):
         sheets_writer.SHEETS_OPTIMIZATIONS_ENABLED = True
         calls = {"n": 0}
