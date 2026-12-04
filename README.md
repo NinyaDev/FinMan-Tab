@@ -68,7 +68,7 @@ Built around an existing personal-finance spreadsheet rather than replacing it: 
 ## Tech stack
 
 - **Language:** Python 3.10+ (developed on 3.14)
-- **Banks:** [Plaid](https://plaid.com/) Production via `plaid-python` (`/transactions/sync` endpoint)
+- **Banks:** [Plaid](https://plaid.com/) Production via the current `plaid-python` SDK (`client.transactions.sync`). The dependency is unpinned. The private runner tests its fresh install with synthetic responses before loading credentials.
 - **LLM:** Google Gemini 3.1 Flash Lite Preview via `google-genai` SDK (free tier, `thinking_budget=0` for speed)
 - **Spreadsheet:** Google Sheets API v4 via `google-api-python-client` - uses the structured **Tables** feature so column layouts and TOTAL formulas survive duplication
 - **Auth:** Google OAuth user-flow with combined Gmail + Sheets scopes (`google-auth-oauthlib`)

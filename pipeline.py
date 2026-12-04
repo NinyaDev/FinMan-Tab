@@ -3,12 +3,11 @@
     For each bank: 1) Fetch new transactions. 2) Run each through Gemini. 3) Print structured output to terminal.    
 """
 
-import json
 import logging
 import time
-import plaid
 from googleapiclient.discovery import build
-from plaid.model.transactions_sync_request import TransactionsSyncRequest
+from plaid import PlaidError
+from plaid.core.api_error import ApiError
 
 from config import CONFIG
 from clients.plaid_client import get_client, load_tokens, save_tokens
@@ -44,19 +43,8 @@ PLAID_RELINK_CODES = {
 }
 
 def fetch_recent_transactions(client, access_token, cursor=""):
-    # Call plaid /transactions/sync for one Item
-    all_added =[]
-    has_more = True
-    while has_more:
-        request = TransactionsSyncRequest(
-            access_token=access_token,
-            cursor= cursor)
-    
-        response = client.transactions_sync(request)
-        all_added.extend(response.added)
-        cursor = response.next_cursor
-        has_more = response.has_more
-    return all_added, cursor
+    added, _, _, next_cursor = fetch_changes(client, access_token, cursor)
+    return added, next_cursor
 
 def route_transaction(tx, account_routing):
     # Look up routing config for a transaction
@@ -199,9 +187,8 @@ def main(only_banks=None, send_summary=True):
             save_tokens(tokens)
             log.info(f"Saved cursor for {nickname}")
             
-        except plaid.ApiException as e:
-            body = json.loads(e.body) if getattr(e, "body", None) else {}
-            code = body.get("error_code", "UNKNOWN")
+        except ApiError as e:
+            code = e.body.error_code if isinstance(e.body, PlaidError) and e.body.error_code else "UNKNOWN"
             if code in PLAID_RELINK_CODES:
                 log.error(
                     "Bank %s needs re-link (Plaid error_code=%s). The "

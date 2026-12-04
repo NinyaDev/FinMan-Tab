@@ -1,13 +1,11 @@
 """Fetch a complete Plaid update before changing either Sheets or the cursor."""
-from plaid.model.transactions_sync_request import TransactionsSyncRequest
 
 
 def fetch_changes(client, access_token, cursor=""):
     added, modified, removed = [], [], []
     seen = set()
     while True:
-        response = client.transactions_sync(TransactionsSyncRequest(
-            access_token=access_token, cursor=cursor))
+        response = client.transactions.sync(access_token=access_token, cursor=cursor)
         added.extend(response.added)
         modified.extend(response.modified)
         removed.extend(response.removed)

@@ -59,37 +59,31 @@ def create_app(client, output_dir, environment='sandbox', redirect_uri=None):
 
     @app.post('/link-token')
     def link_token():
-        from plaid.model.link_token_create_request import LinkTokenCreateRequest
-        from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
-        from plaid.model.products import Products
-        from plaid.model.country_code import CountryCode
-        kwargs = dict(products=[Products('transactions')], client_name='Finance Manager',
-                      country_codes=[CountryCode('US')], language='en',
-                      user=LinkTokenCreateRequestUser(client_user_id='finance-manager-owner'))
+        kwargs = dict(products=['transactions'], client_name='Finance Manager',
+                      country_codes=['US'], language='en',
+                      user={'client_user_id': 'finance-manager-owner'})
         if redirect_uri:
             kwargs['redirect_uri'] = redirect_uri
         try:
-            result = client.link_token_create(LinkTokenCreateRequest(**kwargs))
-            return jsonify(link_token=result['link_token'])
+            result = client.link.create_token(**kwargs)
+            return jsonify(link_token=result.link_token)
         except Exception:
             return jsonify(error='Unable to start Link. Check environment and OAuth access.'), 502
 
     @app.post('/exchange')
     def exchange():
-        from plaid.model.item_public_token_exchange_request import ItemPublicTokenExchangeRequest
-        from plaid.model.accounts_get_request import AccountsGetRequest
         body = request.get_json(silent=True) or {}
         token = body.get('public_token')
         if not isinstance(token, str) or not token:
             return jsonify(error='Missing Link result'), 400
         try:
-            result = client.item_public_token_exchange(ItemPublicTokenExchangeRequest(public_token=token))
+            result = client.item.exchange_public_token(public_token=token)
             # Save the connection before /accounts/get so an API failure cannot
             # lose a successfully exchanged, one-use public token.
-            save_link(output_dir, {'environment': environment, 'access_token': result['access_token'],
-                                   'item_id': result['item_id']})
+            save_link(output_dir, {'environment': environment, 'access_token': result.access_token,
+                                   'item_id': result.item_id})
             session['linked'] = True
-            accounts = client.accounts_get(AccountsGetRequest(access_token=result['access_token']))
+            accounts = client.accounts.get(access_token=result.access_token)
             return jsonify(accounts=[{'account_id': a.account_id, 'name': a.name,
                                       'mask': a.mask, 'type': str(a.type)} for a in accounts.accounts])
         except Exception:
@@ -106,16 +100,13 @@ def main():
     args = parser.parse_args()
     if args.environment == 'production' and (not args.redirect_uri or urlparse(args.redirect_uri).scheme != 'https'):
         parser.error('Production requires an allowlisted HTTPS redirect URI and HTTPS frontend')
-    from plaid.api import plaid_api
-    from plaid.api_client import ApiClient
-    from plaid.configuration import Configuration
+    from plaid import Plaid, PlaidEnvironment
     client_id = os.environ.get('PLAID_CLIENT_ID')
     secret = os.environ.get('PLAID_' + args.environment.upper() + '_SECRET')
     if not client_id or not secret:
         parser.error('Supply explicit Plaid credentials in the environment; .env is not read')
-    client = plaid_api.PlaidApi(ApiClient(Configuration(
-        host='https://' + args.environment + '.plaid.com',
-        api_key={'clientId': client_id, 'secret': secret})))
+    environment = PlaidEnvironment.SANDBOX if args.environment == "sandbox" else PlaidEnvironment.PRODUCTION
+    client = Plaid(environment=environment, client_id=client_id, secret=secret)
     create_app(client, args.output_dir, args.environment, args.redirect_uri).run(
         host='127.0.0.1', port=args.port, debug=False)
 

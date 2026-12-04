@@ -11,14 +11,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request
-from plaid.api import plaid_api                                                                                                             
-from plaid.api_client import ApiClient                 
-from plaid.configuration import Configuration
-from plaid.model.country_code import CountryCode
-from plaid.model.item_public_token_exchange_request import ItemPublicTokenExchangeRequest
-from plaid.model.link_token_create_request import LinkTokenCreateRequest                                              
-from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
-from plaid.model.products import Products
+from plaid import Plaid, PlaidEnvironment
 
 logging.basicConfig(level=logging.INFO,
                      format = '%(asctime)s - %(levelname)s - %(message)s',
@@ -35,13 +28,7 @@ if not PLAID_CLIENT_ID or not PLAID_PRODUCTION_SECRET:
     raise SystemExit(1)
 
 # Production = real banks, real tokens
-configuration = Configuration(
-    host="https://production.plaid.com",
-    api_key={
-        'clientId': PLAID_CLIENT_ID,
-        'secret': PLAID_PRODUCTION_SECRET,
-    },)
-client = plaid_api.PlaidApi(ApiClient(configuration))
+client = Plaid(environment=PlaidEnvironment.PRODUCTION, client_id=PLAID_CLIENT_ID, secret=PLAID_PRODUCTION_SECRET)
 
 TOKENS_FILE = Path('access_tokens.json')
 
@@ -56,16 +43,12 @@ def home():
 def create_link_token():
     # Generate a one-time link token for Plaid Link
     try:
-        link_request = LinkTokenCreateRequest(
-            products = [Products('transactions')],
-            client_name = "Finance Manager",
-            country_codes = [CountryCode('US')],
-            language = 'en',
-            user = LinkTokenCreateRequestUser(client_user_id="finance-manager-user"),)
-        
-        response = client.link_token_create(link_request)
+        response = client.link.create_token(
+            products=['transactions'], client_name="Finance Manager",
+            country_codes=['US'], language='en',
+            user={'client_user_id': 'finance-manager-user'})
         log.info("Link token created successfully")
-        return jsonify({"link_token": response['link_token']})
+        return jsonify({"link_token": response.link_token})
     except Exception:
         log.exception("Error creating link token")
         return jsonify({"error": "Failed to create link token"}), 500
@@ -79,9 +62,8 @@ def exchange_public_token():
         nickname = body["nickname"]
         log.info(f"Received public token for {nickname}")
         
-        exchange_request = ItemPublicTokenExchangeRequest(public_token=public_token)
-        exchange_response = client.item_public_token_exchange(exchange_request)
-        access_token = exchange_response['access_token']
+        exchange_response = client.item.exchange_public_token(public_token=public_token)
+        access_token = exchange_response.access_token
         item_id = exchange_response.item_id
         
         # Load existing tokens, add new one and save

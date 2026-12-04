@@ -9,9 +9,7 @@ import os
 from pathlib import Path
 
 from dotenv import load_dotenv
-from plaid.api import plaid_api
-from plaid.api_client import ApiClient
-from plaid.configuration import Configuration
+from plaid import Plaid, PlaidEnvironment
 
 load_dotenv()
 
@@ -28,10 +26,10 @@ def get_client(env: str="production"):
     # Return a Plaid client configured for the given environment
     # Defaults to production, but can be set to "sandbox" for testing.
     if env == "production":
-        host = "https://production.plaid.com"
+        environment = PlaidEnvironment.PRODUCTION
         secret = PLAID_PRODUCTION_SECRET
     elif env == "sandbox":
-        host = "https://sandbox.plaid.com"
+        environment = PlaidEnvironment.SANDBOX
         secret = PLAID_SANDBOX_SECRET
     else:
         raise ValueError(f"Invalid environment: {env}. Must be 'production' or 'sandbox'.")
@@ -40,12 +38,7 @@ def get_client(env: str="production"):
         log.error(f"Missing PLAID_CLIENT_ID or {env} secret in .env")
         raise SystemExit(1)
     
-    config = Configuration(
-        host = host,
-        api_key = {
-            "clientId": PLAID_CLIENT_ID, "secret": secret}
-    )
-    return plaid_api.PlaidApi(ApiClient(config))
+    return Plaid(environment=environment, client_id=PLAID_CLIENT_ID, secret=secret)
 
 # JSON file loaders
 
