@@ -302,14 +302,14 @@ class ChangeTests(unittest.TestCase):
     def test_pagination_collects_all_change_types(self):
         responses = iter([Tx(added=[1], modified=[], removed=[], next_cursor='b', has_more=True),
                           Tx(added=[], modified=[2], removed=[3], next_cursor='c', has_more=False)])
-        client = Tx(transactions_sync=lambda _: next(responses))
+        client = Tx(transactions=Tx(sync=lambda **kwargs: next(responses)))
         self.assertEqual(fetch_changes(client, 'fake-token', 'a'), ([1], [2], [3], 'c'))
 
     def test_fetch_error_prevents_any_apply(self):
-        def fail(_):
+        def fail(**kwargs):
             raise RuntimeError('pagination mutation')
         with self.assertRaises(RuntimeError):
-            fetch_changes(Tx(transactions_sync=fail), 'fake-token', 'a')
+            fetch_changes(Tx(transactions=Tx(sync=fail)), 'fake-token', 'a')
 
 
 class PipelineRecoveryTests(unittest.TestCase):

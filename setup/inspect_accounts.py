@@ -10,10 +10,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from plaid.api import plaid_api
-from plaid.api_client import ApiClient
-from plaid.configuration import Configuration
-from plaid.model.accounts_get_request import AccountsGetRequest
+from plaid import Plaid, PlaidEnvironment
 
 logging.basicConfig(level=logging.INFO,
                     format = '%(asctime)s - %(levelname)s - %(message)s',
@@ -29,18 +26,14 @@ if not PLAID_CLIENT_ID or not PLAID_PRODUCTION_SECRET:
     log.error("PLAID_CLIENT_ID and PLAID_PRODUCTION_SECRET must be set in .env file")
     raise SystemExit(1)
 
-configuration = Configuration(
-    host = "https://production.plaid.com",
-    api_key={"clientId": PLAID_CLIENT_ID, "secret": PLAID_PRODUCTION_SECRET,},)
-client = plaid_api.PlaidApi(ApiClient(configuration))
+client = Plaid(environment=PlaidEnvironment.PRODUCTION, client_id=PLAID_CLIENT_ID, secret=PLAID_PRODUCTION_SECRET)
 
 TOKENS_FILE = Path('access_tokens.json')
 ACCOUNTS_FILE = Path('accounts.json')
 
 def fetch_accounts_for_item(nickname, access_token):
     # Call Plaid /accounts/get for one Item and returns a list of accounts.
-    request = AccountsGetRequest(access_token=access_token)
-    response = client.accounts_get(request)
+    response = client.accounts.get(access_token=access_token)
 
     accounts = []
     
