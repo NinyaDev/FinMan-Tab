@@ -27,7 +27,7 @@ def blocked(*args, **kwargs):
 socket.socket.connect = blocked
 socket.create_connection = blocked
 
-from clients.tracked_writer import TrackedWriter, ReconciliationRequired
+from clients.tracked_writer import TrackedWriter, ReconciliationRequired, WITHDRAWAL_NOTE
 from viewer.data import read_sheet, normalize, summary
 
 
@@ -45,6 +45,7 @@ class SnapshotTransport:
         self.requests = []
         self.lose_response = False
         self.cells, self.records = {}, list(snapshot.get('developerMetadata', []))
+        self.notes = {}
         for sheet in snapshot['sheets']:
             sid = sheet['properties']['sheetId']
             self.records.extend(sheet.get('developerMetadata', []))
@@ -52,6 +53,7 @@ class SnapshotTransport:
                 for i, row in enumerate(data.get('rowData', [])):
                     for j, cell in enumerate(row.get('values', [])):
                         value = cell.get('effectiveValue', cell.get('userEnteredValue', {}))
+                        self.notes[(sid, data.get('startRow', 0) + i, data.get('startColumn', 0) + j)] = cell.get('note', '')
                         self.cells[(sid, data.get('startRow', 0) + i, data.get('startColumn', 0) + j)] = next(iter(value.values()), '')
                 for row in data.get('rowMetadata', []):
                     self.records.extend(row.get('developerMetadata', []))
@@ -108,6 +110,12 @@ class SnapshotTransport:
     def batchGet(self, **kwargs):
         self.guard(kwargs)
         return Request(lambda: {'valueRanges': [{'values': self.a1(r)} for r in kwargs['ranges']]})
+
+    def getByDataFilter(self, **kwargs):
+        self.guard(kwargs)
+        g = kwargs['body']['dataFilters'][0]['gridRange']
+        note = self.notes.get((g['sheetId'], g['startRowIndex'], g['startColumnIndex']), '')
+        return Request(lambda: {'sheets': [{'data': [{'rowData': [{'values': [{'note': note}]}]}]}]})
 
     def batchUpdate(self, **kwargs):
         self.guard(kwargs)
@@ -177,14 +185,14 @@ def run(stage, snapshot):
         assert not transport.requests
         assert transport.grid(sid,1,2,0,2) == [['My edited groceries',28.5]]
         evidence.append('Conflicting manual amount preserved; no write generated')
-        # Keep the manual edit, remove only the separate unedited credit.
         w.remove(credit.transaction_id)
     elif stage == 'remove_check':
-        assert transport.grid(sid,2,3,0,2) == [['[Removed by bank] Synthetic reward credit',0]]
+        assert transport.grid(sid,2,3,0,2) == [['Synthetic reward credit',-10]]
+        assert WITHDRAWAL_NOTE in transport.notes[(sid, 2, 0)]
         w.remove(credit.transaction_id)
         assert not transport.requests
         assert len(transport.records) == 3
-        evidence.append('Removed credit neutralized with identity retained; repeated removal emits no writes')
+        evidence.append('Withdrawn credit retained its value and gained a note; replay emits no writes')
         transport.requests.append({'insertDimension': {'range': {'sheetId':sid,'dimension':'ROWS','startIndex':1,'endIndex':2},'inheritFromBefore':False}})
     elif stage == 'row_move':
         purchase.amount = 27.5
@@ -195,10 +203,11 @@ def run(stage, snapshot):
         viewer_config = {'spreadsheet_id':snapshot['spreadsheetId'],'months':{'Noviembre':'2026-11'},
                          'accounts':[{'name':'OnePay','prefix':'OnePay_'},{'name':'SoFi','prefix':'Sofi_'}]}
         result = normalize(read_sheet(transport, viewer_config))
-        assert len(result['transactions']) == 2, result
+        assert len(result['transactions']) == 3, result
+        assert any(t['cents']==-1000 for t in result['transactions'])
         assert summary(result['transactions'])['spending'] == 4575, result
         assert any(t['description']=='My edited groceries' and t['cents']==2850 for t in result['transactions'])
-        evidence.append('Viewer reads current Sheet values + hidden metadata; $45.75 combined, removed row excluded')
+        evidence.append('Viewer retains the withdrawn credit and both purchases')
     else:
         raise ValueError('Unknown stage')
     return {'stage':stage,'spreadsheet_id':snapshot['spreadsheetId'], 'requests':transport.requests,'evidence':evidence}

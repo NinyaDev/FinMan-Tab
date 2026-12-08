@@ -243,11 +243,13 @@ Migrated rows can lock their existing descriptions so later bank updates preserv
 your wording. Tracking start dates define the historical window being migrated;
 older rows are not silently matched or rewritten.
 
-If Plaid removes a tracked transaction, its row retains the ID and a zero-value
-removal marker. If that same ID returns as posted, the writer restores the row
-with the latest amount and its previous description, in one atomic update.
-Retries do not append another row. An edited removal marker or a changed date/table
-still requires reconciliation; the log reports the reason without transaction data.
+When Plaid withdraws a tracked, posted transaction, the writer keeps its current
+description and amount. It appends a historical note to the description cell
+and records the withdrawal on its hidden ID in the same write. Retries keep one
+note. A separate credit has its own ID and stays in the total. If the original
+ID returns, ordinary updates continue on that row. Older rows already marked
+`[Removed by bank]` at zero retain their restoration behavior. An amount edit
+that conflicts with a bank update still requires reconciliation.
 
 Manual description edits are expected; a description differing from its stored
 tracking value is not, by itself, an import error. Keep transaction cells and
