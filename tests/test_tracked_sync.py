@@ -5,7 +5,7 @@ from types import SimpleNamespace as Tx
 from unittest.mock import patch
 
 from clients.sync_changes import apply_changes, fetch_changes
-from clients.tracked_writer import TrackedWriter, ReconciliationRequired
+from clients.tracked_writer import TrackedWriter, ReconciliationRequired, WITHDRAWAL_NOTE
 
 
 class Request:
@@ -20,6 +20,7 @@ class FakeSheet:
     def __init__(self):
         self.records = []
         self.cells = {}
+        self.notes = {}
         self.lose_response = False
         self.fail_before = False
         self.writes = 0
@@ -45,6 +46,12 @@ class FakeSheet:
         return Request(lambda: {'valueRanges': [{'valueRange': {'values': [self.cells.get(
             (grid['sheetId'], grid['startRowIndex'], grid['startColumnIndex']), [])]}}]})
 
+    def getByDataFilter(self, **kwargs):
+        grid = kwargs['body']['dataFilters'][0]['gridRange']
+        key = (grid['sheetId'], grid['startRowIndex'], grid['startColumnIndex'])
+        cell = {'note': self.notes[key]} if key in self.notes else {}
+        return Request(lambda: {'sheets': [{'data': [{'rowData': [{'values': [cell]}]}]}]})
+
     def batchUpdate(self, **kwargs):
         def commit():
             if self.fail_before:
@@ -55,6 +62,13 @@ class FakeSheet:
                     start = update['start']
                     self.cells[(start['sheetId'], start['rowIndex'], start['columnIndex'])] = [
                         next(iter(cell['userEnteredValue'].values())) for cell in update['rows'][0]['values']]
+                elif 'repeatCell' in request:
+                    update = request['repeatCell']
+                    grid = update['range']
+                    assert update['fields'] == 'note'
+                    assert grid['endRowIndex'] == grid['startRowIndex'] + 1
+                    assert grid['endColumnIndex'] == grid['startColumnIndex'] + 1
+                    self.notes[(grid['sheetId'], grid['startRowIndex'], grid['startColumnIndex'])] = update['cell']['note']
                 elif 'createDeveloperMetadata' in request:
                     metadata = copy.deepcopy(request['createDeveloperMetadata']['developerMetadata'])
                     metadata['metadataId'] = len(self.records) + 1
@@ -133,6 +147,9 @@ class TrackedTests(unittest.TestCase):
         self.tx.amount = 15
         self.write('Bank changed description')
         self.assertEqual(self.sheet.cells[(7, 2, 2)], ['School supplies', 15])
+        self.tx.amount = 16
+        self.write('Another bank update')
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['School supplies', 16])
 
     def test_modified_amount_conflict_stops_without_overwriting(self):
         self.write()
@@ -146,7 +163,8 @@ class TrackedTests(unittest.TestCase):
         self.write()
         self.writer.remove('fake-tx')
         self.writer.remove('fake-tx')
-        self.assertEqual(self.sheet.cells[(7, 2, 2)][1], 0)
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['Coffee', 12.5])
+        self.assertEqual(self.sheet.notes[(7, 2, 2)], WITHDRAWAL_NOTE)
         self.assertEqual(len(self.sheet.records), 1)
         self.assertEqual(self.sheet.writes, 2)
 
@@ -154,10 +172,58 @@ class TrackedTests(unittest.TestCase):
         self.writer.remove('untracked')
         self.assertEqual(self.sheet.writes, 0)
 
+    def test_renamed_transaction_survives_removal_retry_and_reinstatement(self):
+        self.write()
+        self.sheet.cells[(7, 2, 2)][0] = 'My coffee'
+        self.sheet.notes[(7, 2, 2)] = 'Receipt filed'
+        self.sheet.lose_response = True
+        with self.assertRaises(TimeoutError):
+            self.writer.remove('fake-tx')
+        self.writer.remove('fake-tx')
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My coffee', 12.5])
+        self.assertEqual(self.sheet.notes[(7, 2, 2)], 'Receipt filed\n\n' + WITHDRAWAL_NOTE)
+        self.assertFalse(self.write('New bank label'))
+        self.tx.amount = 18
+        self.write('Newer bank label')
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My coffee', 18])
+        self.assertEqual(len(self.sheet.records), 1)
+
+    def test_removal_still_protects_edited_amount(self):
+        self.write()
+        self.sheet.cells[(7, 2, 2)] = ['My coffee', 7]
+        self.writer.remove('fake-tx')
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My coffee', 7])
+        self.assertEqual(self.sheet.writes, 2)
+
+    def seed_legacy_removal(self):
+        # Model an existing row written by the older zero-amount removal policy.
+        record = self.sheet.records[0]
+        state = json.loads(record['metadataValue'])
+        state['removed'] = True
+        record['metadataValue'] = json.dumps(state)
+        self.sheet.cells[(7, 2, 2)] = ['[Removed by bank] ' + state['written_description'], 0]
+        self.sheet.writes += 1
+
+    def test_withdrawal_keeps_purchase_and_separate_adjustment_in_balance(self):
+        self.write()
+        credit = Tx(**vars(self.tx))
+        credit.transaction_id = 'separate-credit'
+        credit.name = 'Adjustment'
+        credit.amount = -self.tx.amount
+        with patch('clients.tracked_writer.sheets._find_empty_data_row', return_value=4):
+            self.writer.upsert(credit, self.table, credit.name, credit.amount, 'Card_')
+        before = copy.deepcopy(self.sheet.cells)
+        self.writer.remove(self.tx.transaction_id)
+        self.assertEqual(self.sheet.cells, before)
+        self.assertEqual(sum(row[1] for row in self.sheet.cells.values()), 0)
+        self.assertEqual(set(self.sheet.notes), {(7, 2, 2)})
+        self.assertTrue(json.loads(self.sheet.records[0]['metadataValue'])['withdrawal_noted'])
+        self.assertNotIn('withdrawal_noted', json.loads(self.sheet.records[1]['metadataValue']))
+
     def test_removed_credit_is_restored_in_place_with_original_description(self):
         self.tx.amount = -21.34
         self.write('My refund')
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         self.assertTrue(self.write('New cleaner wording'))
         self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My refund', -21.34])
         self.assertEqual(len(self.sheet.records), 1)
@@ -167,7 +233,7 @@ class TrackedTests(unittest.TestCase):
 
     def test_reinstatement_lost_response_replay_does_not_duplicate(self):
         self.write()
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         self.sheet.lose_response = True
         with self.assertRaises(TimeoutError):
             self.write()
@@ -178,7 +244,7 @@ class TrackedTests(unittest.TestCase):
 
     def test_reinstatement_failure_before_write_is_retryable(self):
         self.write()
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         self.sheet.fail_before = True
         with self.assertRaises(TimeoutError):
             self.write()
@@ -187,10 +253,22 @@ class TrackedTests(unittest.TestCase):
         self.sheet.fail_before = False
         self.assertTrue(self.write())
 
-    def test_reinstatement_preserves_manual_edits_to_removal_row(self):
+    def test_reinstatement_keeps_latest_label_edited_while_removed(self):
+        for label in ('My revised label', '[Removed by bank] My revised label'):
+            with self.subTest(label=label):
+                self.write()
+                self.seed_legacy_removal()
+                self.sheet.cells[(7, 2, 2)][0] = label
+                self.assertTrue(self.write())
+                self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My revised label', self.tx.amount])
+                self.tx.amount += 1
+                self.write('Bank wording')
+                self.assertEqual(self.sheet.cells[(7, 2, 2)], ['My revised label', self.tx.amount])
+
+    def test_reinstatement_protects_edited_or_empty_amount(self):
         self.write()
-        self.writer.remove('fake-tx')
-        for cells in (['My edited marker', 0], ['[Removed by bank] Coffee', 9], ['', '']):
+        self.seed_legacy_removal()
+        for cells in (['[Removed by bank] Coffee', 9], ['', '']):
             with self.subTest(cells=cells):
                 self.sheet.cells[(7, 2, 2)] = cells[:]
                 with self.assertRaises(ReconciliationRequired):
@@ -200,7 +278,7 @@ class TrackedTests(unittest.TestCase):
 
     def test_reinstatement_uses_latest_amount_and_can_be_removed_again(self):
         self.write('Personal label')
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         self.tx.amount = 15
         self.tx.name = 'Corrected merchant'
         self.write('New wording')
@@ -209,13 +287,13 @@ class TrackedTests(unittest.TestCase):
         self.assertEqual(state['source_amount'], 15)
         self.assertEqual(state['source_name'], 'Corrected merchant')
         self.writer.remove('fake-tx')
-        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['[Removed by bank] Personal label', 0])
-        self.assertTrue(self.write())
+        self.assertEqual(self.sheet.cells[(7, 2, 2)], ['Personal label', 15])
+        self.assertFalse(self.write())
         self.assertEqual(len(self.sheet.records), 1)
 
     def test_reinstatement_date_or_table_change_still_requires_review(self):
         self.write()
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         self.tx.date = '2026-12-01'
         with self.assertRaises(ReconciliationRequired):
             self.write()
@@ -226,7 +304,7 @@ class TrackedTests(unittest.TestCase):
 
     def test_reinstatement_allows_later_transactions_and_batch_replay(self):
         self.write()
-        self.writer.remove('fake-tx')
+        self.seed_legacy_removal()
         later = Tx(transaction_id='later', date='2026-11-20', amount=15.31,
                    name='Lunch', pending=False, pending_transaction_id=None)
         def upsert(tx):

@@ -11,6 +11,10 @@ from clients import sheets_writer as sheets
 from clients.transaction_kind import transaction_kind
 
 
+REMOVAL_PREFIX = "[Removed by bank] "
+WITHDRAWAL_NOTE = "Plaid previously reported this transaction as withdrawn. Its ledger amount was kept."
+
+
 class ReconciliationRequired(RuntimeError):
     pass
 
@@ -83,15 +87,15 @@ class TrackedWriter:
             if state["date"] != str(tx.date) or state["prefix"] != prefix:
                 raise ReconciliationRequired("Transaction changed date or table")
             if state.get("removed"):
-                # Older removal records retain the pre-removal written values.
-                # Restore only our exact marker; never overwrite user edits.
                 current = self._read(metadata, state)
-                if current != ["[Removed by bank] " + state["written_description"], 0]:
-                    raise ReconciliationRequired("Reinstated transaction conflicts with edited removal row")
+                if current[1] != 0:
+                    raise ReconciliationRequired("Reinstated transaction conflicts with edited amount")
                 loc = metadata["location"]["dimensionRange"]
-                final_description = state["written_description"]
+                final_description = str(current[0]).removeprefix(REMOVAL_PREFIX)
+                if current[0] != REMOVAL_PREFIX + state["written_description"]:
+                    state["description_locked"] = True
                 state.update(removed=False, source_amount=tx.amount, source_name=tx.name,
-                             written_amount=amount, kind=kind)
+                             written_amount=amount, written_description=final_description, kind=kind)
                 self._commit([
                     self._cells(loc["sheetId"], loc["startIndex"], state["column"], final_description, amount),
                     self._metadata_update(metadata, state)])
@@ -106,8 +110,9 @@ class TrackedWriter:
             if current[1] != state["written_amount"]:
                 raise ReconciliationRequired("Bank update conflicts with edited amount")
             # Description edits survive subsequent bank updates.
-            final_description = (description if current[0] == state["written_description"]
-                                 and not state.get("description_locked") else current[0])
+            if current[0] != state["written_description"]:
+                state["description_locked"] = True
+            final_description = str(current[0]) if state.get("description_locked") else description
             loc = metadata["location"]["dimensionRange"]
             state.update(source_amount=tx.amount, source_name=tx.name,
                          written_amount=amount, written_description=final_description, kind=kind)
@@ -155,14 +160,22 @@ class TrackedWriter:
         if not metadata:
             return  # Historical untracked rows are never guessed or deleted.
         state = json.loads(metadata["metadataValue"])
-        if state.get("removed"):
+        if state.get("removed") or state.get("withdrawal_noted"):
             return
-        current = self._read(metadata, state)
-        if current != [state["written_description"], state["written_amount"]]:
-            raise ReconciliationRequired("Removed transaction has user edits")
         loc = metadata["location"]["dimensionRange"]
-        state["removed"] = True
-        # Keep a visible tombstone and ID, so retries cannot reuse this row.
-        description = "[Removed by bank] " + current[0]
-        self._commit([self._cells(loc["sheetId"], loc["startIndex"], state["column"], description, 0),
+        cell = {"sheetId": loc["sheetId"], "startRowIndex": loc["startIndex"],
+                "endRowIndex": loc["endIndex"], "startColumnIndex": state["column"],
+                "endColumnIndex": state["column"] + 1}
+        result = sheets._execute_with_backoff(self.service.spreadsheets().getByDataFilter(
+            spreadsheetId=self.spreadsheet_id,
+            body={"dataFilters": [{"gridRange": cell}], "includeGridData": True},
+            fields="sheets(data(rowData(values(note))))"))
+        blocks = result["sheets"][0].get("data", [])
+        rows = blocks[0].get("rowData", []) if blocks else []
+        values = rows[0].get("values", []) if rows else []
+        note = values[0].get("note", "") if values else ""
+        note = note + "\n\n" + WITHDRAWAL_NOTE if note else WITHDRAWAL_NOTE
+        state["withdrawal_noted"] = True
+        # This historical flag keeps the row active even if the same ID returns.
+        self._commit([{"repeatCell": {"range": cell, "cell": {"note": note}, "fields": "note"}},
                       self._metadata_update(metadata, state)])

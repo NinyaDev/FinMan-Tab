@@ -39,7 +39,8 @@ remote commit followed by interruption; it is not an induced Google outage.
 - Replaying that update generated no write.
 - A manual amount of **28.50** blocked a conflicting bank update to **30.50**.
 - Removing the separate credit set its amount to **0.00** and retained its ID;
-  repeated removal generated no write. The visible tombstone is current behavior.
+  repeated removal generated no write. This observation predates the change
+  to preserve posted amounts and attach a withdrawal note.
 - Inserting a whole row moved Google's row metadata correctly. Replay still
   preserved the user's description and amount, without adding another row.
 - The viewer used current Sheet values plus hidden metadata to produce **45.75**
