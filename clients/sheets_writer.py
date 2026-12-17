@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from config import CONFIG
+from config import CONFIG, annual_workbooks
 from clients.google_auth import get_credentials
 
 log = logging.getLogger(__name__)
@@ -130,9 +130,9 @@ def _all_configured_prefixes() -> set:
         prefixes.add(entry["outflow_table_prefix"])
     return prefixes
 
-def _rename_tables_with_month(service, spreadsheet_id: str, sheet_id: int, month_name: str) -> None:
+def _rename_tables_with_month(service, spreadsheet_id: str, sheet_id: int, month_name: str, metadata=None) -> bool:
     # Rename each table in this sheet to <prefix><month_name>. Idempotent.
-    sheet = _get_sheet_meta(service, spreadsheet_id, sheet_id)
+    sheet = _get_sheet_meta(service, spreadsheet_id, sheet_id, metadata)
     tables = sheet.get("tables", [])
     prefixes = sorted(_all_configured_prefixes(), key=len, reverse=True)
 
@@ -156,6 +156,8 @@ def _rename_tables_with_month(service, spreadsheet_id: str, sheet_id: int, month
             body={"requests": requests},
         ))
         log.info(f"Renamed {len(requests)} tables in '{month_name}' tab")
+
+    return bool(requests)
 
 def _carry_over_balances(service, spreadsheet_id: str, new_sheet_id: int, date_str: str) -> None:
     # Carry prior month balances into newly created tab per Config
@@ -219,6 +221,29 @@ def get_or_create_month_tab(service, spreadsheet_id: str, date: str) -> tuple:
     metadata = _execute_with_backoff(service.spreadsheets().get(spreadsheetId=spreadsheet_id))
     sheets = metadata["sheets"]
 
+    books = annual_workbooks(CONFIG["sheet"])
+    dt = datetime.strptime(date, "%Y-%m-%d")
+    if books and books.get(dt.year) != spreadsheet_id:
+        raise ValueError("Transaction year does not match destination workbook")
+    if books and dt.month == 1 and dt.year != min(books):
+        from clients.year_rollover import create_january, opening_snapshot
+        prior = books.get(dt.year - 1)
+        if not prior:
+            raise ValueError("January requires adjacent configured workbooks")
+        tab = next((s for s in sheets if s["properties"]["title"] == target_name), None)
+        if tab is None:
+            template = next((s for s in sheets if s["properties"]["title"] == template_name), None)
+            if template is None:
+                raise ValueError("January template missing")
+            create_january(service, spreadsheet_id, prior, date, template, metadata)
+            metadata = _execute_with_backoff(service.spreadsheets().get(spreadsheetId=spreadsheet_id))
+            tab = next(s for s in metadata["sheets"] if s["properties"]["title"] == target_name)
+        opening_snapshot(tab)
+        sheet_id = tab["properties"]["sheetId"]
+        if _rename_tables_with_month(service, spreadsheet_id, sheet_id, target_name, metadata):
+            metadata = _execute_with_backoff(service.spreadsheets().get(spreadsheetId=spreadsheet_id))
+        return {"title": target_name, "sheetId": sheet_id}, metadata
+
     # Look for existing tab with target name
     for sheet in sheets:
         props = sheet["properties"]
@@ -226,6 +251,8 @@ def get_or_create_month_tab(service, spreadsheet_id: str, date: str) -> tuple:
             logging.info(f"Found existing tab for {target_name}")
             # Nothing mutated, so the metadata we just fetched is still valid to reuse.
             return {"title": props["title"], "sheetId": props["sheetId"]}, metadata
+    if books and dt.month == 1:
+        raise ValueError("Creating January requires the prior year's workbook")
     # Find the Template tab to duplicate from.
     template_id = None
     for sheet in sheets:

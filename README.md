@@ -150,6 +150,7 @@ cp config.example.yaml config.yaml
 
 Edit `config.yaml`:
 - `sheet.spreadsheet_id` - copy from your Sheet's URL
+- `sheet.workbooks_by_year` - optional mapping of each transaction year to its workbook ID
 - `sheet.template_tab` - name of the hidden template tab (default: `Template`)
 - `tab_strategy.naming` - `spanish` / `english` / `numeric`
 - `account_routing` - see step 5
@@ -422,13 +423,12 @@ prove real transaction processing.
 - Historical reconciliation and broader tracking migration for existing bank rows
 - Secure phone access and persistent viewer hosting
 - Batch all of a run's writes into a single Sheets call to cut the write count further
-- Cross-year carryover automation
 
 **Limitations to be aware of:**
 - Gemini Free Tier has 30 RPM and 500 RPD limits. Typical daily volume uses far less than that, but a heavy backfill could hit the per-minute cap.
 - Sheets can rate-limit bursts across banks sharing the same Google connection. Tracked transactions need additional identity and safety reads; the legacy path's roughly two reads per transaction is not a tracked-path guarantee. Bounded backoff helps temporary throttling but does not guarantee completion under sustained load. More batching or pacing remains future work.
 - The first call to Plaid `/transactions/sync` for a brand-new Item sometimes returns `added=[]` while Plaid does its background pull. Re-run after a minute and it catches up.
-- Cross-year carryover (Diciembre 2026 → Enero 2027) requires manually filling the January carryover row by hand the first time, since each year's transactions live in a separate spreadsheet.
+- For separate annual workbooks, copy the blank template into the next workbook and configure both year IDs. The first January transaction creates the tab and seeds the configured openings from the previous December. January runs and later imports affecting that December compare the original openings with the closing balances. Differences appear in the runner log for manual review.
 - Scheduled imports are not instant updates. Posting delays and runner timing affect when a transaction reaches the Sheet.
 - Oldest-first applies within each fetched batch. Late historical arrivals do not trigger a global re-sort of existing rows.
 - Tracked metadata is row-attached with a stored column offset. Sorting just one card’s cells or moving tables can separate values from identity; coordinated moves must include metadata.

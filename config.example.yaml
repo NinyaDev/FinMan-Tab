@@ -3,6 +3,10 @@
 
 sheet:
   spreadsheet_id: "PASTE_YOUR_GOOGLE_SHEET_ID_HERE"
+  # For separate annual files, explicitly map every supported transaction year.
+  # workbooks_by_year:
+  #   2026: "YOUR_2026_SPREADSHEET_ID"
+  #   2027: "YOUR_2027_SPREADSHEET_ID"
   template_tab: "Template"
 
 # How tabs are named.

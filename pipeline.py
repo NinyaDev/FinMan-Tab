@@ -5,15 +5,17 @@
 
 import logging
 import time
+from datetime import date
 from googleapiclient.discovery import build
 from plaid import PlaidError
 from plaid.core.api_error import ApiError
 
-from config import CONFIG
+from config import CONFIG, annual_workbooks, workbook_for_date
 from clients.plaid_client import get_client, load_tokens, save_tokens
 from clients.gemini_client import clean_description
 from clients.google_auth import get_credentials
 from clients.insights import maybe_send_monthly_summary
+from clients.year_rollover import check_openings
 from clients.sync_changes import fetch_changes, apply_changes
 from clients.tracked_writer import TrackedWriter, ReconciliationRequired
 from clients.sheets_writer import (
@@ -77,7 +79,8 @@ def main(only_banks=None, send_summary=True):
     creds = get_credentials()
     sheets_service = build("sheets", "v4", credentials=creds)
     
-    spreadsheet_id = CONFIG["sheet"]["spreadsheet_id"]
+    sheet_config = CONFIG["sheet"]
+    books = annual_workbooks(sheet_config)
     account_routing = CONFIG["account_routing"]
     tokens = load_tokens()
     if only_banks and not set(only_banks).issubset(tokens):
@@ -96,6 +99,7 @@ def main(only_banks=None, send_summary=True):
     # GitHub Actions only sends a failure email when the workflow exits non-zero,
     # so silent per-bank errors would otherwise leave the run green and unnoticed.
     bank_errors = []
+    today = date.today()
 
     for nickname, token_data in tokens.items():
         if only_banks and nickname not in only_banks:
@@ -104,6 +108,16 @@ def main(only_banks=None, send_summary=True):
         prior_cursor = token_data.get("cursor", "")
         log.info(f"Syncing {nickname} (cursor={'<empty, first run>' if not prior_cursor else 'set'})...")
         
+        late_openings = set()
+
+        def note_posted_date(tx_date):
+            if books:
+                posted = date.fromisoformat(str(tx_date))
+                if posted.month == 12 and posted.year < today.year:
+                    opening_year = posted.year + 1
+                    if (today.year, today.month) != (opening_year, 1):
+                        late_openings.add(opening_year)
+
         try:
             tracked = (CONFIG["pipeline"].get("track_transaction_ids", False)
                        or nickname in CONFIG["pipeline"].get("tracked_banks", []))
@@ -111,7 +125,24 @@ def main(only_banks=None, send_summary=True):
             if tracked:
                 if not token_data.get("item_id"):
                     raise ValueError("Tracked sync requires the stable Plaid Item ID")
-                writer = TrackedWriter(sheets_service, spreadsheet_id, token_data["item_id"])
+                workbook_ids = books.values() if books else [sheet_config["spreadsheet_id"]]
+                writers = {book: TrackedWriter(sheets_service, book, token_data["item_id"])
+                           for book in workbook_ids}
+
+                def locate(transaction_id):
+                    matches = [book for book, w in writers.items() if w.lookup(transaction_id)]
+                    if len(matches) > 1:
+                        raise ReconciliationRequired("Transaction tracked in multiple workbooks")
+                    return matches[0] if matches else None
+
+                def remove(transaction_id):
+                    if len(writers) == 1:
+                        next(iter(writers.values())).remove(transaction_id)
+                    else:
+                        book = locate(transaction_id)
+                        if book:
+                            writers[book].remove(transaction_id)
+
                 added, modified, removed, new_cursor = fetch_changes(plaid_client, access_token, prior_cursor)
                 modified_only = {tx.transaction_id for tx in modified} - {tx.transaction_id for tx in added}
 
@@ -125,16 +156,26 @@ def main(only_banks=None, send_summary=True):
                     if route is None:
                         total_skipped += 1
                         return
-                    if tx.transaction_id in modified_only and not writer.lookup(tx.transaction_id):
-                        raise ReconciliationRequired("Modified transaction predates row tracking")
+                    spreadsheet_id = workbook_for_date(sheet_config, tx.date)
+                    writer = writers[spreadsheet_id]
+                    if books or tx.transaction_id in modified_only:
+                        owner = locate(tx.transaction_id)
+                        if owner and owner != spreadsheet_id:
+                            raise ReconciliationRequired("Transaction changed year")
+                        if not owner and tx.transaction_id in modified_only:
+                            raise ReconciliationRequired("Modified transaction predates row tracking")
                     bank, prefix, direction, amount = route
                     description = clean_description(tx.name, tx.amount, nickname, str(tx.date))
                     time.sleep(GEMINI_PACING)
                     tab, metadata = get_or_create_month_tab(sheets_service, spreadsheet_id, str(tx.date))
                     table = find_table_in_tab(sheets_service, spreadsheet_id, tab["sheetId"], prefix, metadata)
                     total_processed += int(writer.upsert(tx, table, description, amount, prefix))
+                    # Include a replay after a lost write response or a failed balance read.
+                    note_posted_date(tx.date)
 
-                apply_changes(added, modified, removed, write_tracked, writer.remove)
+                apply_changes(added, modified, removed, write_tracked, remove)
+                for year in sorted(late_openings):
+                    check_openings(sheets_service, books, year)
                 tokens[nickname]["cursor"] = new_cursor
                 save_tokens(tokens)
                 continue
@@ -163,6 +204,7 @@ def main(only_banks=None, send_summary=True):
                 
                 #2. Description with Gemini
                 tx_date = str(tx.date)
+                spreadsheet_id = workbook_for_date(sheet_config, tx_date)
                 cleaned = clean_description(merchant = tx.name, amount = tx.amount, account = nickname, date = tx_date)
                 time.sleep(GEMINI_PACING)
                 
@@ -178,6 +220,7 @@ def main(only_banks=None, send_summary=True):
                 # 5. Write to table
                 row = insert_transaction_into_table(sheets_service, spreadsheet_id, table, description = cleaned, amount = amount, metadata=sheet_metadata)
                 
+                note_posted_date(tx_date)
                 log.info("Transaction written successfully")
                 total_processed +=1
         
@@ -186,6 +229,8 @@ def main(only_banks=None, send_summary=True):
             tokens[nickname]["cursor"] = new_cursor
             save_tokens(tokens)
             log.info(f"Saved cursor for {nickname}")
+            for year in sorted(late_openings):
+                check_openings(sheets_service, books, year)
             
         except ApiError as e:
             code = e.body.error_code if isinstance(e.body, PlaidError) and e.body.error_code else "UNKNOWN"
@@ -214,6 +259,9 @@ def main(only_banks=None, send_summary=True):
         
     log.info(f"Pipeline done. wrote: {total_processed} tx."
              f" skipped {total_skipped} across {len(tokens)} banks.")
+
+    if books and today.month == 1:
+        check_openings(sheets_service, books, today.year)
 
     # Monthly summary attempt - non-critical; failures must not crash the pipeline.
     # The orchestrator self-recovers by retrying on the next daily run.
