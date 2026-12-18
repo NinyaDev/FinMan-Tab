@@ -17,7 +17,7 @@ import yaml
 from google.genai import types
 from googleapiclient.discovery import build
 
-from config import CONFIG
+from config import CONFIG, workbook_for_date
 from clients.gemini_client import _client as _gemini_client
 from clients.google_auth import get_credentials
 from clients.sheets_writer import (_month_name_for_date, _prev_month_name, _col_letter, _all_configured_prefixes)
@@ -360,7 +360,7 @@ def maybe_send_monthly_summary(creds, today: date | None = None) -> str | None:
     log.info(f"Summary due for {month_name} ({target_month})")
 
     sheets = build("sheets", "v4", credentials=creds)
-    spreadsheet_id = CONFIG["sheet"]["spreadsheet_id"]
+    spreadsheet_id = workbook_for_date(CONFIG["sheet"], target_date_str)
     transactions = _gather_month_transactions(sheets, spreadsheet_id, target_date_str)
 
     prior_summary = state.get("history", {}).get(_prior_month_key(target_month))
